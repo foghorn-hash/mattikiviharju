@@ -70,15 +70,22 @@ class CV_OAI_PLL_String_Translator {
             require_once ABSPATH . 'wp-includes/pomo/entry.php';
         }
 
-        // Add or update the translation entry
-        $mo->add_entry(new Translation_Entry([
-            'singular'     => $source_text,
-            'context'      => '',
-            'translations' => [$translated_text]
-        ]));
+        // Add or update the translation entry using make_entry if available, else new Translation_Entry
+        if (method_exists($mo, 'make_entry')) {
+            $mo->add_entry($mo->make_entry($source_text, $translated_text));
+        } else {
+            $mo->add_entry(new Translation_Entry([
+                'singular'     => $source_text,
+                'context'      => $context,
+                'translations' => [$translated_text]
+            ]));
+        }
 
         // Write back to DB
         $mo->export_to_db($language);
+
+        // Notify Polylang that strings translations have been updated
+        do_action('pll_save_strings_translations');
 
         // Clear WordPress caches for this translation post
         if (isset($language->mo_id) && $language->mo_id) {
@@ -127,6 +134,12 @@ class CV_OAI_PLL_String_Translator {
         }
         unset($str); // Break references
 
+        if ($target_lang === 'fi') {
+            $user_content = "Translate the following JSON object texts into Finnish (localising them for a Finnish WordPress site; if text is already in Finnish, a date/time format string, or brand name, keep it as-is). Return only the translated JSON:\n\n" . wp_json_encode($payload);
+        } else {
+            $user_content = "Translate the following JSON object texts into " . $target_language_name . " (from Finnish or English). Return only the translated JSON:\n\n" . wp_json_encode($payload);
+        }
+
         $chat_payload = [
             'model'       => $model,
             'temperature' => 0.1,
@@ -138,7 +151,7 @@ class CV_OAI_PLL_String_Translator {
                 ],
                 [
                     'role'    => 'user',
-                    'content' => "Translate the following JSON object texts from Finnish to " . $target_language_name . ". Return only the translated JSON:\n\n" . wp_json_encode($payload),
+                    'content' => $user_content,
                 ]
             ]
         ];

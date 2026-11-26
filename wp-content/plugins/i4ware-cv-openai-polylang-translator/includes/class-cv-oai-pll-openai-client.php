@@ -130,16 +130,21 @@ class CV_OAI_PLL_OpenAI_Client {
     }
 
     /**
-     * Compiles a strict system prompt tailored for Swedish and English translation.
+     * Compiles a strict system prompt tailored for target language translation.
      *
-     * @param string $target_language_name Name of the target language (e.g. "English", "Swedish").
+     * @param string $target_language_name Name of the target language (e.g. "English", "Swedish", "Finnish").
      * @return string The prompt template text.
      */
     public static function get_system_prompt($target_language_name) {
+        $source_desc = ($target_language_name === 'Finnish') ? 'English or other source' : 'Finnish or English';
+        $swedish_instruction = ($target_language_name === 'Swedish') ? "For Swedish, use professional Swedish suitable for B2B communication.\n\n" : "";
+        $finnish_instruction = ($target_language_name === 'Finnish') ? "For Finnish, use natural, professional Finnish suitable for B2B communication. If the text is already in Finnish, a name, or a date/time format string, preserve it as-is.\n\n" : "";
+
         return sprintf(
             "You are a professional WordPress localisation translator.\n\n" .
-            "Translate the supplied Finnish text into %s.\n\n" .
-            "For Swedish, use professional Swedish suitable for B2B communication.\n\n" .
+            "Translate the supplied %s text into %s.\n\n" .
+            $swedish_instruction .
+            $finnish_instruction .
             "Translate only the human-readable text that is explicitly marked as translatable.\n\n" .
             "Do not add, remove or invent facts.\n\n" .
             "Do not invent product features, customer references, prices, legal claims, security claims, compliance claims or business promises.\n\n" .
@@ -150,6 +155,7 @@ class CV_OAI_PLL_OpenAI_Client {
             "Return only valid JSON.\n\n" .
             "The JSON structure must match the input structure exactly.\n\n" .
             "If a sentence is ambiguous, translate conservatively and do not guess.",
+            $source_desc,
             $target_language_name
         );
     }

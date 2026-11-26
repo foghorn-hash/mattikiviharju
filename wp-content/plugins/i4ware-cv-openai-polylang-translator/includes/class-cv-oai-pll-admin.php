@@ -143,9 +143,7 @@ class CV_OAI_PLL_Admin {
             $pll_languages = pll_languages_list(['fields' => null]);
             if (is_array($pll_languages)) {
                 foreach ($pll_languages as $l) {
-                    if ($l->slug !== 'fi') {
-                        $target_languages[] = $l;
-                    }
+                    $target_languages[] = $l;
                 }
             }
         }
@@ -360,7 +358,7 @@ class CV_OAI_PLL_Admin {
 
                                 <div style="display: flex; gap: 10px; margin-top: 20px;">
                                     <button type="button" id="cv-oai-pll-scan-btn" class="button button-secondary" disabled>
-                                        <?php esc_html_e('Scan & Add All Finnish Content', 'cv-openai-polylang-translator'); ?>
+                                        <?php esc_html_e('Scan & Add All Site Content', 'cv-openai-polylang-translator'); ?>
                                     </button>
                                     <button type="button" id="cv-oai-pll-scan-strings-btn" class="button button-secondary" disabled>
                                         <?php esc_html_e('Scan & Add Missing Strings Only', 'cv-openai-polylang-translator'); ?>

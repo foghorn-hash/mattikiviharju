@@ -46,7 +46,7 @@ class CV_OAI_PLL_Queue {
 
             foreach ($posts as $post) {
                 $lang = pll_get_post_language($post->ID);
-                if ($lang === 'fi') {
+                if ($lang === 'fi' && $target_lang !== 'fi') {
                     // Check if translation already exists
                     $translations = pll_get_post_translations($post->ID);
                     $existing_id = isset($translations[$target_lang]) ? (int) $translations[$target_lang] : 0;
@@ -79,7 +79,7 @@ class CV_OAI_PLL_Queue {
                 foreach ($terms as $term) {
                     if (function_exists('pll_get_term_language')) {
                         $lang = pll_get_term_language($term->term_id);
-                        if ($lang === 'fi') {
+                        if ($lang === 'fi' && $target_lang !== 'fi') {
                             if (function_exists('pll_get_term')) {
                                 $existing_term_id = pll_get_term($term->term_id, $target_lang);
                                 if ($existing_term_id && !$overwrite) {
@@ -106,7 +106,7 @@ class CV_OAI_PLL_Queue {
             foreach ($menus as $menu) {
                 if (function_exists('pll_get_term_language')) {
                     $lang = pll_get_term_language($menu->term_id);
-                    if ($lang === 'fi') {
+                    if ($lang === 'fi' && $target_lang !== 'fi') {
                         if (function_exists('pll_get_term')) {
                             $existing_menu_id = pll_get_term($menu->term_id, $target_lang);
                             if ($existing_menu_id && !$overwrite) {
@@ -568,6 +568,12 @@ class CV_OAI_PLL_Queue {
         
         $target_language_name = CV_OAI_PLL_Translator::get_language_name_by_code($target_lang);
 
+        if ($target_lang === 'fi') {
+            $user_prompt_content = "Translate the following JSON object containing WordPress string names and their text values into Finnish (localising them for a Finnish WordPress site). The source text may be in English, Finnish, or format strings. If a value is already in Finnish, a date/time format string (such as 'F j, Y' or 'g:i a'), a personal name, or a brand name that should remain untranslated, return it exactly as-is. IMPORTANT: Preserve trademark brand names (i4ware, Atlassian, Jira, WordPress, OpenAI, Microsoft, SAP, ERP, SaaS, Polylang, ACF, Freshworks, Freshchat, Microsoft Teams), sprintf placeholders (%s, %d, %1\$s...), HTML tags, shortcodes, and emojis exactly. Return only the translated JSON matching the input keys:\n\n" . wp_json_encode($payload_to_translate);
+        } else {
+            $user_prompt_content = "Translate the following JSON object containing WordPress string names and their text values into " . $target_language_name . " (source text may be in Finnish or English). IMPORTANT: Preserve trademark brand names (i4ware, Atlassian, Jira, WordPress, OpenAI, Microsoft, SAP, ERP, SaaS, Polylang, ACF, Freshworks, Freshchat, Microsoft Teams), sprintf placeholders (%s, %d, %1\$s...), HTML tags, shortcodes, and emojis exactly. Return only the translated JSON matching the input keys:\n\n" . wp_json_encode($payload_to_translate);
+        }
+
         $prompt = [
             'model'       => $model,
             'temperature' => 0.1,
@@ -579,7 +585,7 @@ class CV_OAI_PLL_Queue {
                 ],
                 [
                     'role'    => 'user',
-                    'content' => "Translate the following JSON object containing WordPress string names and their text values from Finnish into " . $target_language_name . ". IMPORTANT: Preserve trademark brand names (i4ware, Atlassian, Jira, WordPress, OpenAI, Microsoft, SAP, ERP, SaaS, Polylang, ACF, Freshworks, Freshchat, Microsoft Teams), sprintf placeholders (%s, %d, %1\$s...), HTML tags, shortcodes, and emojis exactly. Return only the translated JSON matching the input keys:\n\n" . wp_json_encode($payload_to_translate),
+                    'content' => $user_prompt_content,
                 ]
             ]
         ];
