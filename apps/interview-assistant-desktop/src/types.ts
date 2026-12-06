@@ -69,14 +69,32 @@ export interface DevicePairingResponse {
   };
 }
 
+export type SpeechPermissionMode = 'quick' | 'auto' | 'manual';
+export type ListenSourceMode = 'system_audio' | 'microphone' | 'extension';
+
 export interface ExtensionMessage {
-  type: 'HANDSHAKE' | 'MEETING_DETECTED' | 'LISTENING_STATE' | 'TRANSCRIPT' | 'DISCONNECT';
+  type:
+    | 'HANDSHAKE'
+    | 'MEETING_DETECTED'
+    | 'LISTENING_STATE'
+    | 'TRANSCRIPT'
+    | 'AUDIO_CHUNK'
+    | 'REQUEST_SPEAK'
+    | 'REQUEST_STOP_SPEAK'
+    | 'REQUEST_TOGGLE_LISTEN'
+    | 'AVATAR_BRIDGE_STATUS'
+    | 'DISCONNECT';
   token?: string;
   platform?: 'teams_web' | 'meet_web';
   meetingTitle?: string;
   text?: string;
-  speaker?: 'interviewer' | 'candidate';
+  audioBase64?: string;
+  mimeType?: string;
+  speaker?: 'interviewer' | 'candidate' | 'remote_participant';
   isFinal?: boolean;
+  isListening?: boolean;
+  avatarCamEnabled?: boolean;
+  avatarMicEnabled?: boolean;
   timestamp?: number;
 }
 
@@ -92,4 +110,14 @@ export interface AppConfig {
   loopbackPort: number;
   selectedMicDeviceId?: string;
   selectedSpeakerDeviceId?: string;
+  meetingOutputDeviceId?: string;
+  monitorOutputDeviceId?: string;
+  monitorLocalAudio?: boolean;
+  speechMode?: SpeechPermissionMode;
+  autoSpeakDelayMs?: number;
+  listenSource?: ListenSourceMode;
+  ttsVoice?: string;
+  ttsSpeed?: number;
+  avatarImageDataUrl?: string;
+  alwaysOnTop?: boolean;
 }

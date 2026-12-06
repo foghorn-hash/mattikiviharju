@@ -133,6 +133,20 @@ class AI_CV_Tailor_Interview_Assistant {
 			'callback'            => array( $this, 'rest_save_transcript' ),
 			'permission_callback' => array( $this, 'check_rest_authenticated' ),
 		) );
+
+		// Transcribe interview audio chunk via OpenAI Whisper (supports background system/tab audio)
+		register_rest_route( $namespace, '/interview/transcribe', array(
+			'methods'             => WP_REST_Server::CREATABLE,
+			'callback'            => array( $this, 'rest_transcribe_audio' ),
+			'permission_callback' => array( $this, 'check_rest_authenticated' ),
+		) );
+
+		// Synthesize AI Avatar speech via OpenAI TTS (returns MP3 bytes for Meet/Teams/VB-Cable routing)
+		register_rest_route( $namespace, '/interview/tts', array(
+			'methods'             => WP_REST_Server::CREATABLE,
+			'callback'            => array( $this, 'rest_synthesize_speech' ),
+			'permission_callback' => array( $this, 'check_rest_authenticated' ),
+		) );
 	}
 
 	/**
@@ -817,6 +831,195 @@ Palauta vastaus AINOASTAAN validina JSON-objektina:
 			'success' => true,
 			'message' => 'Litterointi tallennettu onnistuneesti käyttäjän nimenomaisella suostumuksella.',
 			'id'      => $entry['id'],
+		) );
+	}
+
+	/**
+	 * REST: Transcribe audio chunk using OpenAI Whisper
+	 */
+	public function rest_transcribe_audio( WP_REST_Request $request ) {
+		$settings   = get_option( 'ai_cv_tailor_settings', array() );
+		$openai_key = $settings['openai_api_key'] ?? '';
+
+		if ( empty( $openai_key ) ) {
+			return new WP_Error( 'no_openai_key', 'OpenAI API -avain puuttuu WordPress-asetuksista.', array( 'status' => 500 ) );
+		}
+
+		$audio_base64 = $request->get_param( 'audio_base64' );
+		$mime_type    = sanitize_text_field( $request->get_param( 'mime_type' ) ?: 'audio/webm' );
+		$language     = sanitize_text_field( $request->get_param( 'language' ) ?: '' );
+
+		if ( empty( $audio_base64 ) || ! is_string( $audio_base64 ) ) {
+			return new WP_Error( 'empty_audio', 'Äänidata puuttuu.', array( 'status' => 400 ) );
+		}
+
+		// Strip optional data URI prefix
+		if ( strpos( $audio_base64, 'base64,' ) !== false ) {
+			$parts        = explode( 'base64,', $audio_base64, 2 );
+			$audio_base64 = $parts[1];
+		}
+
+		$binary = base64_decode( $audio_base64, true );
+		if ( false === $binary || strlen( $binary ) < 1000 ) {
+			return rest_ensure_response( array(
+				'success' => true,
+				'text'    => '',
+				'skipped' => true,
+			) );
+		}
+
+		// Determine file extension from MIME type
+		$ext = 'webm';
+		if ( stripos( $mime_type, 'ogg' ) !== false ) {
+			$ext = 'ogg';
+		} elseif ( stripos( $mime_type, 'mp4' ) !== false || stripos( $mime_type, 'm4a' ) !== false ) {
+			$ext = 'm4a';
+		} elseif ( stripos( $mime_type, 'wav' ) !== false ) {
+			$ext = 'wav';
+		} elseif ( stripos( $mime_type, 'mpeg' ) !== false || stripos( $mime_type, 'mp3' ) !== false ) {
+			$ext = 'mp3';
+		}
+
+		$clean_mime = trim( explode( ';', $mime_type )[0] ) ?: 'audio/webm';
+		$boundary   = '----i4wareWhisperBoundary' . wp_generate_password( 16, false );
+
+		$body  = "--{$boundary}\r\n";
+		$body .= "Content-Disposition: form-data; name=\"file\"; filename=\"chunk.{$ext}\"\r\n";
+		$body .= "Content-Type: {$clean_mime}\r\n\r\n";
+		$body .= $binary . "\r\n";
+
+		$body .= "--{$boundary}\r\n";
+		$body .= "Content-Disposition: form-data; name=\"model\"\r\n\r\n";
+		$body .= "whisper-1\r\n";
+
+		if ( ! empty( $language ) && in_array( $language, array( 'fi', 'en', 'sv', 'de' ), true ) ) {
+			$body .= "--{$boundary}\r\n";
+			$body .= "Content-Disposition: form-data; name=\"language\"\r\n\r\n";
+			$body .= $language . "\r\n";
+		}
+
+		$body .= "--{$boundary}\r\n";
+		$body .= "Content-Disposition: form-data; name=\"prompt\"\r\n\r\n";
+		$body .= "Työhaastattelu, ohjelmistokehitys, REST API, WordPress, TypeScript, React, PHP, Azure, Microsoft Teams, Google Meet.\r\n";
+
+		$body .= "--{$boundary}--\r\n";
+
+		$response = wp_remote_post( 'https://api.openai.com/v1/audio/transcriptions', array(
+			'headers' => array(
+				'Authorization' => 'Bearer ' . $openai_key,
+				'Content-Type'  => 'multipart/form-data; boundary=' . $boundary,
+			),
+			'body'    => $body,
+			'timeout' => 45,
+		) );
+
+		if ( is_wp_error( $response ) ) {
+			return $response;
+		}
+
+		$status_code = wp_remote_retrieve_response_code( $response );
+		$resp_body   = wp_remote_retrieve_body( $response );
+		$data        = json_decode( $resp_body, true );
+
+		if ( $status_code >= 400 || isset( $data['error'] ) ) {
+			return new WP_Error(
+				'whisper_api_error',
+				$data['error']['message'] ?? ( 'Whisper API virhe (HTTP ' . $status_code . ')' ),
+				array( 'status' => 500 )
+			);
+		}
+
+		$text = trim( $data['text'] ?? '' );
+
+		// Filter out common Whisper silence hallucinations
+		$hallucinations = array(
+			'kiitos.',
+			'kiitos',
+			'kiitos katsomisesta.',
+			'kiitos katsomisesta!',
+			'tekstitys',
+			'thank you.',
+			'thank you for watching.',
+			'thanks for watching.',
+			'you',
+			'...',
+			'tack.',
+			'subtitles by',
+		);
+		$normalized = mb_strtolower( trim( $text, " \t\n\r\0\x0B." ) );
+		if ( mb_strlen( $normalized ) < 3 || in_array( mb_strtolower( $text ), $hallucinations, true ) || in_array( $normalized, $hallucinations, true ) ) {
+			$text = '';
+		}
+
+		return rest_ensure_response( array(
+			'success' => true,
+			'text'    => $text,
+		) );
+	}
+
+	/**
+	 * REST: Synthesize AI Avatar speech via OpenAI TTS
+	 */
+	public function rest_synthesize_speech( WP_REST_Request $request ) {
+		$settings   = get_option( 'ai_cv_tailor_settings', array() );
+		$openai_key = $settings['openai_api_key'] ?? '';
+
+		if ( empty( $openai_key ) ) {
+			return new WP_Error( 'no_openai_key', 'OpenAI API -avain puuttuu WordPress-asetuksista.', array( 'status' => 500 ) );
+		}
+
+		$text  = trim( sanitize_textarea_field( $request->get_param( 'text' ) ?: '' ) );
+		$voice = sanitize_text_field( $request->get_param( 'voice' ) ?: 'onyx' );
+		$speed = floatval( $request->get_param( 'speed' ) ?: 1.0 );
+
+		if ( empty( $text ) ) {
+			return new WP_Error( 'empty_text', 'Puheteksti on tyhjä.', array( 'status' => 400 ) );
+		}
+
+		$allowed_voices = array( 'alloy', 'ash', 'coral', 'echo', 'fable', 'onyx', 'nova', 'sage', 'shimmer' );
+		if ( ! in_array( $voice, $allowed_voices, true ) ) {
+			$voice = 'onyx';
+		}
+
+		if ( $speed < 0.5 || $speed > 2.0 ) {
+			$speed = 1.0;
+		}
+
+		$response = wp_remote_post( 'https://api.openai.com/v1/audio/speech', array(
+			'headers' => array(
+				'Authorization' => 'Bearer ' . $openai_key,
+				'Content-Type'  => 'application/json',
+			),
+			'body'    => wp_json_encode( array(
+				'model'           => 'tts-1',
+				'input'           => mb_substr( $text, 0, 4000 ),
+				'voice'           => $voice,
+				'speed'           => $speed,
+				'response_format' => 'mp3',
+			) ),
+			'timeout' => 45,
+		) );
+
+		if ( is_wp_error( $response ) ) {
+			return $response;
+		}
+
+		$status_code = wp_remote_retrieve_response_code( $response );
+		$resp_body   = wp_remote_retrieve_body( $response );
+
+		if ( $status_code >= 400 ) {
+			$err_data = json_decode( $resp_body, true );
+			return new WP_Error(
+				'tts_api_error',
+				$err_data['error']['message'] ?? ( 'OpenAI TTS virhe (HTTP ' . $status_code . ')' ),
+				array( 'status' => 500 )
+			);
+		}
+
+		return rest_ensure_response( array(
+			'success'      => true,
+			'audio_base64' => base64_encode( $resp_body ),
+			'mime_type'    => 'audio/mpeg',
 		) );
 	}
 

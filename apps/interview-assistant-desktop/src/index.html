@@ -8,6 +8,9 @@
 </head>
 <body>
 
+  <!-- Non-blocking Toast Banner -->
+  <div id="toast-container" class="toast-container"></div>
+
   <!-- Top App Header -->
   <header class="app-header">
     <div class="brand">
@@ -22,29 +25,32 @@
     <div class="header-center">
       <div class="mode-toggle">
         <button type="button" class="mode-btn active" id="btn-mode-jobseeker">
-          <span>💼</span> Työnhakijan avustaja
+          <span>💼</span> Työnhakija
         </button>
         <button type="button" class="mode-btn" id="btn-mode-hradvisor">
-          <span>👔</span> HR Advisor -tila
+          <span>👔</span> HR Advisor
         </button>
       </div>
     </div>
 
     <!-- Right Status Badges & Settings -->
-    <div style="display: flex; align-items: center; gap: 10px;">
+    <div style="display: flex; align-items: center; gap: 8px; flex-wrap: nowrap;">
       <div class="badge" id="badge-wp">
         <span class="badge-dot"></span>
-        <span id="badge-wp-text">Yhdistetään WordPressiin...</span>
+        <span id="badge-wp-text">Yhdistetään...</span>
       </div>
-      <div class="badge" id="badge-extension">
+      <div class="badge" id="badge-extension" title="Chrome/Edge-selainlaajennus Google Meet & MS Teams Web -kokouksille">
         <span class="badge-dot"></span>
-        <span id="badge-extension-text">Selainlaajennus: Odottaa</span>
+        <span id="badge-extension-text">Laajennus: Odottaa</span>
       </div>
-      <button type="button" class="btn btn-sm" id="btn-open-popout" title="Avaa jaettava LiveAvatar erilliseen ikkunaan ilman yksityisiä ohjeita">
-        📺 Avaa jaettava Avatar
+      <button type="button" class="btn btn-sm" id="btn-toggle-pin" title="Pidä ikkuna aina muiden päällä">
+        📌 Päällimmäisenä
       </button>
-      <button type="button" class="btn btn-sm" id="btn-open-pairing" title="Asetukset ja WordPress-laiteparitus">
-        ⚙️ Paritus
+      <button type="button" class="btn btn-sm" id="btn-open-popout" title="Avaa jaettava LiveAvatar erilliseen ikkunaan (OBS Virtual Camera / Teams Desktop)">
+        📺 Jaettava Avatar
+      </button>
+      <button type="button" class="btn btn-sm" id="btn-open-pairing" title="Asetukset, Äänilaitteet & WordPress-paritus">
+        ⚙️ Asetukset
       </button>
     </div>
   </header>
@@ -78,27 +84,41 @@
 
       <!-- Live Interviewer Question Card -->
       <div class="card">
-        <div class="card-header">
+        <div class="card-header" style="flex-wrap: wrap; gap: 8px;">
           <div class="card-title">
-            <span>🎙</span> Haastattelijan kysymys (Litterointi)
+            <span>🎙</span> Haastattelun kuuntelu & Litterointi
           </div>
-          <div style="display: flex; gap: 8px; align-items: center;">
+          <div style="display: flex; gap: 8px; align-items: center; flex-wrap: wrap;">
+            <select id="select-listen-source" class="form-control-sm" title="Valitse mistä haastattelijan ääni kuunnellaan">
+              <option value="system_audio">🖥 Järjestelmä-ääni (Teams/Meet taustalla)</option>
+              <option value="microphone">🎤 Oma mikrofoni (Whisper)</option>
+              <option value="extension">🌐 Selainlaajennus (Tab Audio + Tekstitys)</option>
+            </select>
             <span id="listening-indicator-badge" class="badge">
               <span class="badge-dot"></span> <span id="listening-text">Kuuntelu pois</span>
             </span>
-            <button type="button" class="btn btn-sm" id="btn-toggle-listen">
+            <button type="button" class="btn btn-sm btn-primary" id="btn-toggle-listen" title="Pikanäppäin: Ctrl+Shift+L">
               ▶ Aloita kuuntelu
             </button>
           </div>
         </div>
 
+        <!-- Live Audio Level Meter (VU bar) -->
+        <div class="vu-meter-row" id="vu-meter-row">
+          <span class="vu-label" id="vu-status-label">Äänitaso (Taustakuuntelu valmis — pikanäppäin Ctrl+Shift+L):</span>
+          <div class="vu-track">
+            <div class="vu-fill" id="vu-fill"></div>
+          </div>
+          <span class="vu-vad-pill" id="vu-vad-pill">Hiljaista</span>
+        </div>
+
         <div class="question-box" id="interviewer-question-display">
-          Kuuntelu on valmiustilassa. Voit aktivoida selainlaajennuksen (Teams/Meet) tai käynnistää suoran mikrofonitestin alta.
+          Paina <strong>▶ Aloita kuuntelu</strong> kuunnellaksesi MS Teams- tai Google Meet -haastattelua automaattisesti taustalla (Windows WASAPI -järjestelmä-ääni + Whisper-litterointi).
         </div>
 
         <div class="question-controls">
-          <button type="button" class="btn btn-sm" id="btn-mic-test">
-            🎤 Testaa puhetta mikillä
+          <button type="button" class="btn btn-sm" id="btn-flush-transcript" style="display:none;" title="Lähetä meneillään oleva puhe heti analysoitavaksi">
+            ⚡ Analysoi nyt
           </button>
           <div style="flex:1;">
             <input type="text" id="manual-question-input" class="form-control" style="font-size:13px; padding:6px 10px;" placeholder="Tai kirjoita kysymys tähän ja paina Enter..." />
@@ -121,7 +141,7 @@
       <!-- Loading Spinner -->
       <div id="ai-loading-bar" style="display:none; padding:12px; background:rgba(59,130,246,0.1); border:1px solid rgba(59,130,246,0.3); border-radius:var(--radius-sm); font-size:13px; color:var(--accent-blue); align-items:center; gap:8px;">
         <span class="badge-dot" style="background:var(--accent-blue); animation:pulse 1s infinite;"></span>
-        Analysoidaan kysymyksen tarkoitusta ja sovitetaan vahvistettuihin CV-faktoihin...
+        <span id="ai-loading-text">Analysoidaan kysymyksen tarkoitusta ja sovitetaan vahvistettuihin CV-faktoihin...</span>
       </div>
 
       <!-- JOB SEEKER VIEW: AI STRUCTURED ADVICE -->
@@ -218,17 +238,22 @@
 
     </section>
 
-    <!-- RIGHT: LIVEAVATAR PREVIEW & SPEECH APPROVAL -->
+    <!-- RIGHT: LIVEAVATAR PREVIEW & SPEECH CONTROLS -->
     <section class="column-avatar">
       
       <!-- LiveAvatar Visual Card -->
       <div class="card" style="padding: 12px;">
         <div class="card-header" style="margin-bottom: 8px;">
           <div class="card-title">
-            <span>👤</span> LiveAvatar -esikatselu
+            <span>👤</span> LiveAvatar (Teams & Meet)
           </div>
-          <div style="font-size:11px; color:var(--text-dim);">
-            Interaktiivinen digitaalinen ihminen
+          <div style="display:flex; gap:6px; align-items:center;">
+            <button type="button" class="btn btn-xs" id="btn-pick-avatar-img" title="Valitse oma profiilikuva AI-avatarille">
+              📷 Kuva
+            </button>
+            <button type="button" class="btn btn-xs" id="btn-clear-avatar-img" style="display:none;" title="Palaa digitaaliseen hahmoon">
+              ↺ Oletus
+            </button>
           </div>
         </div>
 
@@ -241,51 +266,71 @@
           </div>
           <canvas class="waveform-canvas" id="waveform-canvas"></canvas>
         </div>
+
+        <!-- Meeting Output Routing Status Bar -->
+        <div class="routing-strip">
+          <div class="routing-item" id="route-ext-status" title="Google Meet / MS Teams Web suora kamera- & ääni-injektio selainlaajennuksen kautta">
+            <span>🌐 Meet/Teams Web:</span> <strong id="route-ext-val">Ei yhdistetty</strong>
+          </div>
+          <div class="routing-item" id="route-audio-status" title="Äänen ulostulolaite (esim. VB-Audio Virtual Cable Teams Desktopia varten)">
+            <span>🔊 Puhe-ulostulo:</span> <strong id="route-audio-val">Oletus</strong>
+          </div>
+        </div>
       </div>
 
-      <!-- Speech Draft & Approval Card -->
+      <!-- Speech Draft & Effortless Controls Card -->
       <div class="card" style="flex:1; display:flex; flex-direction:column; justify-content:space-between;">
         <div class="speech-editor-wrap">
-          <div class="card-header" style="margin-bottom:6px;">
+          <div class="card-header" style="margin-bottom:4px;">
             <div class="card-title">
-              <span>💬</span> Muokattava puheenvuoroluonnos
+              <span>💬</span> Puheenvuoro & Ääniohjaus
             </div>
             <span style="font-size:11px; color:var(--text-dim);" id="speech-char-count">0 merkkiä</span>
           </div>
 
-          <p style="font-size:12px; color:var(--text-muted); line-height:1.4;">
-            Voit muokata tekstiä vapaasti. <strong style="color:var(--accent-amber);">Tekstin muuttaminen mitätöi hyväksynnän välittömästi.</strong>
-          </p>
+          <!-- Effortless Speech Permission Mode Selector -->
+          <div class="speech-mode-bar" title="Valitse kuinka helposti AI Avatar aloittaa puhumisen">
+            <button type="button" class="speech-mode-btn active" data-speech-mode="quick" id="btn-smode-quick">
+              ⚡ Pikatila (1-klikkaus)
+            </button>
+            <button type="button" class="speech-mode-btn" data-speech-mode="auto" id="btn-smode-auto">
+              🤖 Automaattipuhe
+            </button>
+            <button type="button" class="speech-mode-btn" data-speech-mode="manual" id="btn-smode-manual">
+              🔒 Manuaalinen
+            </button>
+          </div>
 
-          <textarea class="speech-textarea" id="speech-draft-input" placeholder="Tekoälyn ehdottama puheenvuoro ilmestyy tähän. Voit myös kirjoittaa tai muokata sitä ennen puheluvan myöntämistä..."></textarea>
+          <textarea class="speech-textarea" id="speech-draft-input" placeholder="Tekoälyn ehdottama puheenvuoro ilmestyy tähän. Paina Puhu (tai Ctrl+Shift+Space mistä tahansa ikkunasta)..."></textarea>
+
+          <!-- Auto-Speak Countdown Bar -->
+          <div id="autospeak-countdown-bar" class="autospeak-bar" style="display:none;">
+            <span id="autospeak-countdown-text">🤖 Puhuu automaattisesti 2s...</span>
+            <button type="button" class="btn btn-xs btn-danger" id="btn-cancel-autospeak">Peruuta</button>
+          </div>
 
           <div class="speech-status-bar">
-            <span>Puhelupa:</span>
-            <span class="approval-state approval-pending" id="approval-status-badge">Odottaa hyväksyntää</span>
+            <span>Tila:</span>
+            <span class="approval-state approval-pending" id="approval-status-badge">Valmis puhumaan (Ctrl+Shift+Space)</span>
           </div>
         </div>
 
-        <!-- Controls: Approve & Speak + Emergency Stop -->
-        <div style="margin-top:14px;">
+        <!-- Controls: Speak + Emergency Stop -->
+        <div style="margin-top:12px;">
           <div class="speech-action-bar">
-            <button type="button" class="btn btn-success" id="btn-approve-speak" style="justify-content:center; padding:12px;">
-              <span>✓</span> Hyväksy ja puhu
+            <button type="button" class="btn btn-success" id="btn-approve-speak" style="justify-content:center; padding:12px;" title="Pikanäppäin mistä tahansa sovelluksesta: Ctrl+Shift+Space">
+              <span>🔊</span> Puhu kokoukseen
             </button>
-            <button type="button" class="btn btn-danger" id="btn-emergency-stop" style="justify-content:center; padding:12px;">
-              <span>⏹</span> Välitön Lopeta puhe
+            <button type="button" class="btn btn-danger" id="btn-emergency-stop" style="justify-content:center; padding:12px;" title="Pikanäppäin: Ctrl+Shift+X">
+              <span>⏹</span> Lopeta puhe
             </button>
           </div>
 
-          <!-- Strict Safeguards Note -->
-          <div style="margin-top:12px; padding:10px; background:rgba(255,255,255,0.03); border:1px solid rgba(255,255,255,0.06); border-radius:var(--radius-sm); font-size:11.5px; color:var(--text-dim); line-height:1.4;">
-            🔒 <strong>Yksityisyys- ja puhesäännöt:</strong>
-            <ul style="margin:4px 0 0 16px;">
-              <li>Avatar puhuu <em>vain</em> nimenomaisesti hyväksytyn yksittäisen puheenvuoron.</li>
-              <li>Puheen jälkeen puhelupa poistuu automaattisesti.</li>
-              <li>Yhteyden katkeaminen tai palautuminen ei koskaan toista vanhaa puhetta.</li>
-              <li>Yksityiset ohjeet eivät siirry koskaan kokouksen chatiin.</li>
-              <li>Loopback-suojaus estää avatarin oman äänen päätymisen uudeksi kysymykseksi.</li>
-            </ul>
+          <!-- Compact Hotkeys & Setup Info -->
+          <div style="margin-top:10px; padding:9px 10px; background:rgba(255,255,255,0.03); border:1px solid rgba(255,255,255,0.06); border-radius:var(--radius-sm); font-size:11px; color:var(--text-dim); line-height:1.45;">
+            ⌨️ <strong>Globaalit pikanäppäimet (toimivat Teamsin/Meetin päältä):</strong><br/>
+            <code>Ctrl+Shift+Space</code> Puhu &nbsp;•&nbsp; <code>Ctrl+Shift+X</code> Lopeta &nbsp;•&nbsp; <code>Ctrl+Shift+L</code> Kuuntelu<br/>
+            <span style="color:#94a3b8;">💡 <strong>Meet & Teams Web:</strong> Lataa selainlaajennus (<code>apps/meeting-assistant-extension</code>) — Avatar-kamera & puhe injektoituvat suoraan kokoukseen. <strong>Teams Desktop:</strong> Valitse Asetuksista VB-Cable + OBS Virtual Camera.</span>
           </div>
         </div>
       </div>
@@ -294,32 +339,82 @@
 
   </main>
 
-  <!-- MODAL: WORDPRESS PAIRING & SETTINGS -->
+  <!-- MODAL: SETTINGS, AUDIO ROUTING & WORDPRESS PAIRING -->
   <div class="modal-overlay" id="pairing-modal">
-    <div class="modal-card">
-      <div class="modal-title">WordPress-laiteparitus ja asetukset</div>
-      <p style="font-size:13px; color:var(--text-muted); margin-bottom:16px;">
-        Yhdistä tämä Windows 11 -sovellus turvallisesti omaan WordPressiisi ilman salasanojen tallentamista.
-      </p>
+    <div class="modal-card" style="width: 580px; max-height: 90vh; overflow-y: auto;">
+      <div class="modal-title">⚙️ Asetukset, Äänireititys & WordPress-paritus</div>
 
-      <div class="form-group">
-        <label for="input-wp-url">Paikallinen WordPress URL:</label>
-        <input type="text" id="input-wp-url" class="form-control" value="http://localhost/mattikiviharju" />
+      <!-- Audio & TTS Routing Section -->
+      <div class="modal-section">
+        <div class="modal-section-title">🔊 Kokousäänen ja puheen reititys (MS Teams / Google Meet)</div>
+        <div class="form-group">
+          <label for="select-meeting-output">Kokouksen puhe-ulostulolaite (valitse VB-Audio Virtual Cable Teams Desktopille):</label>
+          <select id="select-meeting-output" class="form-control">
+            <option value="">Oletuskaiutin (Default)</option>
+          </select>
+          <span style="font-size:11px; color:var(--text-dim);">Google Meet & Teams Web vastaanottavat puheen myös suoraan selainlaajennuksen kautta ilman virtuaalikaapelia!</span>
+        </div>
+
+        <div style="display:grid; grid-template-columns: 1fr 1fr; gap:10px;">
+          <div class="form-group">
+            <label for="select-tts-voice">AI-puheääni (OpenAI TTS):</label>
+            <select id="select-tts-voice" class="form-control">
+              <option value="onyx">Onyx (Matala, asiantunteva mies)</option>
+              <option value="echo">Echo (Luonnollinen mies)</option>
+              <option value="alloy">Alloy (Neutraali)</option>
+              <option value="ash">Ash (Selkeä)</option>
+              <option value="nova">Nova (Naisääni)</option>
+              <option value="shimmer">Shimmer (Lämmin naisääni)</option>
+            </select>
+          </div>
+          <div class="form-group">
+            <label for="select-autospeak-delay">Automaattipuheen viive:</label>
+            <select id="select-autospeak-delay" class="form-control">
+              <option value="0">Välitön (0 s)</option>
+              <option value="1500">1,5 sekuntia</option>
+              <option value="2000" selected>2 sekuntia (suositus)</option>
+              <option value="3500">3,5 sekuntia</option>
+            </select>
+          </div>
+        </div>
+
+        <label style="display:flex; align-items:center; gap:8px; font-size:13px; color:var(--text-main); cursor:pointer;">
+          <input type="checkbox" id="chk-monitor-local" checked />
+          Toista avatarin puhe myös omiin kuulokkeisiin/kaiuttimiin (kuuntelumonitorointi)
+        </label>
       </div>
 
-      <div class="form-group">
-        <label for="input-pair-code">6-merkkinen parituskoodi WordPressin hallinnasta:</label>
-        <input type="text" id="input-pair-code" class="form-control" style="font-family:monospace; font-size:18px; letter-spacing:3px; text-transform:uppercase;" placeholder="esim. K9X2P4" maxlength="12" />
-        <span style="font-size:11px; color:var(--text-dim);">Luo koodi WordPressin kohdasta <em>AI CV Tailor → Haastatteluavustaja</em>.</span>
+      <hr style="border:none; border-top:1px solid rgba(255,255,255,0.08); margin:16px 0;" />
+
+      <!-- WordPress Pairing Section -->
+      <div class="modal-section">
+        <div class="modal-section-title">🔗 WordPress-laiteparitus</div>
+        <p style="font-size:12px; color:var(--text-muted); margin-bottom:12px;">
+          Yhdistä sovellus paikalliseen WordPressiin (tarjoaa AI-vastaukset, Whisper-litteroinnin ja OpenAI TTS -puheen).
+        </p>
+
+        <div class="form-group">
+          <label for="input-wp-url">WordPress URL:</label>
+          <input type="text" id="input-wp-url" class="form-control" value="http://localhost/mattikiviharju" />
+        </div>
+
+        <div class="form-group">
+          <label for="input-pair-code">6-merkkinen parituskoodi (vain uutta paritusta varten):</label>
+          <input type="text" id="input-pair-code" class="form-control" style="font-family:monospace; font-size:18px; letter-spacing:3px; text-transform:uppercase;" placeholder="esim. K9X2P4" maxlength="12" />
+          <span style="font-size:11px; color:var(--text-dim);">Luo koodi WordPressin kohdasta <em>AI CV Tailor → Haastatteluavustaja</em>.</span>
+        </div>
+
+        <div id="pair-error-msg" style="display:none; color:var(--accent-red); font-size:13px; margin-bottom:12px;"></div>
       </div>
 
-      <div id="pair-error-msg" style="display:none; color:var(--accent-red); font-size:13px; margin-bottom:12px;"></div>
-
-      <div style="display:flex; justify-content:flex-end; gap:10px; margin-top:20px;">
-        <button type="button" class="btn" id="btn-close-modal">Sulje</button>
-        <button type="button" class="btn btn-primary" id="btn-do-pair">
-          Yhdistä ja parita
-        </button>
+      <div style="display:flex; justify-content:space-between; gap:10px; margin-top:18px;">
+        <button type="button" class="btn" id="btn-save-audio-settings">💾 Tallenna ääniasetukset</button>
+        <div style="display:flex; gap:10px;">
+          <button type="button" class="btn" id="btn-close-modal">Sulje</button>
+          <button type="button" class="btn btn-primary" id="btn-do-pair">
+            Yhdistä ja parita
+          </button>
+        </div>
       </div>
     </div>
   </div>

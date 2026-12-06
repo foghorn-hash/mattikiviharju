@@ -1,7 +1,8 @@
 /**
  * Background Service Worker for i4ware Meeting Assistant Extension (Manifest V3)
- * Manages WebSocket connection to local Windows 11 app on 127.0.0.1:41793
- * Manages offscreen document for tab audio capture
+ * - Maintains auto-reconnecting WebSocket connection to Windows Desktop App (127.0.0.1:41793)
+ * - Relays LiveAvatar TTS audio, visemes, portrait image, and AI suggestions to Meet/Teams tabs
+ * - Manages offscreen document for real tab audio capture + VAD chunks
  */
 
 const LOOPBACK_WS_URL = 'ws://127.0.0.1:41793';
@@ -13,20 +14,29 @@ let isConnectedToDesktop = false;
 let activeMeetingTabId = null;
 let isListening = false;
 let avatarSpeaking = false;
+let reconnectTimer = null;
+let latestAvatarImage = '';
 
-// Connect to Local Windows Desktop App
+function scheduleReconnect() {
+  if (reconnectTimer) return;
+  reconnectTimer = setTimeout(() => {
+    reconnectTimer = null;
+    if (!isConnectedToDesktop) {
+      connectToDesktopApp();
+    }
+  }, 4000);
+}
+
 async function connectToDesktopApp() {
   try {
-    // 1. HTTP Handshake to verify desktop app is running and get session token
+    if (ws && ws.readyState === WebSocket.OPEN) {
+      return true;
+    }
+
     const res = await fetch(`${LOOPBACK_HTTP_URL}/api/handshake`);
     if (!res.ok) throw new Error('Desktop app handshake failed');
     const data = await res.json();
     sessionToken = data.sessionToken;
-
-    // 2. Open WebSocket
-    if (ws && ws.readyState === WebSocket.OPEN) {
-      return true;
-    }
 
     ws = new WebSocket(LOOPBACK_WS_URL);
 
@@ -38,7 +48,6 @@ async function connectToDesktopApp() {
         connected: true,
       });
 
-      // Send initial handshake message
       sendToDesktop({
         type: 'HANDSHAKE',
         token: sessionToken,
@@ -48,12 +57,26 @@ async function connectToDesktopApp() {
     ws.onmessage = (event) => {
       try {
         const msg = JSON.parse(event.data);
+
         if (msg.type === 'AVATAR_SPEAKING_STATE') {
           avatarSpeaking = !!msg.speaking;
-          broadcastToTabs({
+          broadcastToTabs(msg);
+          chrome.runtime.sendMessage({
+            target: 'offscreen',
             type: 'AVATAR_SPEAKING_STATE',
             speaking: avatarSpeaking,
-          });
+          }).catch(() => {});
+        } else if (msg.type === 'AVATAR_IMAGE') {
+          latestAvatarImage = msg.dataUrl || '';
+          broadcastToTabs(msg);
+        } else if (
+          msg.type === 'AVATAR_VISEME' ||
+          msg.type === 'AVATAR_AUDIO_PLAY' ||
+          msg.type === 'AVATAR_AUDIO_STOP' ||
+          msg.type === 'AI_SUGGESTION' ||
+          msg.type === 'LISTENING_CONTROL'
+        ) {
+          broadcastToTabs(msg);
         }
       } catch (err) {
         console.error('[i4ware Extension] Error parsing desktop message:', err);
@@ -63,45 +86,44 @@ async function connectToDesktopApp() {
     ws.onclose = () => {
       isConnectedToDesktop = false;
       ws = null;
-      console.log('[i4ware Extension] Disconnected from Windows app.');
       broadcastToTabs({
         type: 'DESKTOP_CONNECTION_STATUS',
         connected: false,
       });
+      scheduleReconnect();
     };
 
-    ws.onerror = (err) => {
-      console.warn('[i4ware Extension] WebSocket error:', err);
+    ws.onerror = () => {
       isConnectedToDesktop = false;
     };
 
     return true;
   } catch (err) {
-    console.warn('[i4ware Extension] Could not reach Windows desktop app at 127.0.0.1:41793. Is it running?');
     isConnectedToDesktop = false;
+    scheduleReconnect();
     return false;
   }
 }
 
-// Send message to Windows Desktop App via WebSocket
 function sendToDesktop(msg) {
   if (ws && ws.readyState === WebSocket.OPEN) {
     ws.send(JSON.stringify(msg));
   }
 }
 
-// Broadcast message to content scripts
 function broadcastToTabs(msg) {
-  chrome.tabs.query({ url: ['https://teams.microsoft.com/*', 'https://teams.live.com/*', 'https://meet.google.com/*'] }, (tabs) => {
-    tabs.forEach((tab) => {
-      if (tab.id) {
-        chrome.tabs.sendMessage(tab.id, msg).catch(() => {});
-      }
-    });
-  });
+  chrome.tabs.query(
+    { url: ['https://teams.microsoft.com/*', 'https://teams.live.com/*', 'https://meet.google.com/*'] },
+    (tabs) => {
+      tabs.forEach((tab) => {
+        if (tab.id) {
+          chrome.tabs.sendMessage(tab.id, msg).catch(() => {});
+        }
+      });
+    }
+  );
 }
 
-// Ensure offscreen document exists for tab audio capture
 async function ensureOffscreenDocument() {
   if (await chrome.offscreen.hasDocument()) {
     return;
@@ -109,24 +131,24 @@ async function ensureOffscreenDocument() {
   await chrome.offscreen.createDocument({
     url: 'offscreen.html',
     reasons: ['USER_MEDIA'],
-    justification: 'Kokousäänen turvallinen käsittely ja transkriptio',
+    justification: 'Kokousäänen turvallinen käsittely ja Whisper-transkriptio',
   });
 }
 
-// Stop offscreen document
 async function closeOffscreenDocument() {
   if (await chrome.offscreen.hasDocument()) {
     await chrome.offscreen.closeDocument();
   }
 }
 
-// Listen to messages from content scripts and popup
 chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
   if (request.action === 'CHECK_STATUS') {
+    if (!isConnectedToDesktop) connectToDesktopApp();
     sendResponse({
       connected: isConnectedToDesktop,
       isListening: isListening,
       avatarSpeaking: avatarSpeaking,
+      avatarImage: latestAvatarImage,
     });
     return true;
   }
@@ -140,9 +162,9 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
 
   if (request.action === 'START_LISTENING') {
     isListening = true;
-    activeMeetingTabId = sender?.tab?.id || activeMeetingTabId;
+    const targetTabId = sender?.tab?.id || activeMeetingTabId;
+    activeMeetingTabId = targetTabId;
 
-    // Send response right away to update UI
     sendResponse({ success: true, isListening: true });
 
     connectToDesktopApp().then(async () => {
@@ -152,25 +174,24 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
         platform: request.platform || 'meet_web',
       });
 
-      // Start tab capture via offscreen if supported
-      if (request.captureTabAudio && sender?.tab?.id && chrome.tabCapture?.getMediaStreamId) {
+      if (request.captureTabAudio && targetTabId && chrome.tabCapture?.getMediaStreamId) {
         try {
           await ensureOffscreenDocument();
-          chrome.tabCapture.getMediaStreamId({ targetTabId: sender.tab.id }, (streamId) => {
+          chrome.tabCapture.getMediaStreamId({ targetTabId }, (streamId) => {
             if (streamId && !chrome.runtime.lastError) {
               chrome.runtime.sendMessage({
                 type: 'START_TAB_AUDIO_STREAM',
                 target: 'offscreen',
                 streamId: streamId,
               }).catch(() => {});
+            } else if (chrome.runtime.lastError) {
+              console.warn('[i4ware Extension] tabCapture warning:', chrome.runtime.lastError.message);
             }
           });
         } catch (e) {
           console.warn('[i4ware Extension] Tab audio capture error:', e);
         }
       }
-    }).catch((err) => {
-      console.warn('[i4ware Extension] Connect desktop error:', err);
     });
     return true;
   }
@@ -187,13 +208,10 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
   }
 
   if (request.action === 'SEND_TRANSCRIPT') {
-    // If avatar is speaking, loopback echo shield prevents echoing avatar's speech
     if (avatarSpeaking) {
-      console.log('[i4ware Extension Shield] Ignored transcript while avatar speaking.');
       sendResponse({ dropped: true });
       return true;
     }
-
     sendToDesktop({
       type: 'TRANSCRIPT',
       text: request.text,
@@ -205,19 +223,58 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
     return true;
   }
 
+  if (request.action === 'SEND_AUDIO_CHUNK') {
+    if (avatarSpeaking) {
+      sendResponse({ dropped: true });
+      return true;
+    }
+    sendToDesktop({
+      type: 'AUDIO_CHUNK',
+      audioBase64: request.audioBase64,
+      mimeType: request.mimeType || 'audio/webm',
+      speaker: 'remote_participant',
+      timestamp: Date.now(),
+    });
+    sendResponse({ sent: true });
+    return true;
+  }
+
+  if (request.action === 'REQUEST_SPEAK') {
+    sendToDesktop({ type: 'REQUEST_SPEAK' });
+    sendResponse({ sent: true });
+    return true;
+  }
+
+  if (request.action === 'REQUEST_STOP_SPEAK') {
+    sendToDesktop({ type: 'REQUEST_STOP_SPEAK' });
+    sendResponse({ sent: true });
+    return true;
+  }
+
+  if (request.action === 'AVATAR_BRIDGE_STATUS') {
+    sendToDesktop({
+      type: 'AVATAR_BRIDGE_STATUS',
+      avatarCamEnabled: !!request.avatarCamEnabled,
+      avatarMicEnabled: !!request.avatarMicEnabled,
+    });
+    sendResponse({ sent: true });
+    return true;
+  }
+
   if (request.action === 'MEETING_DETECTED') {
     activeMeetingTabId = sender?.tab?.id;
-    sendToDesktop({
-      type: 'MEETING_DETECTED',
-      platform: request.platform,
-      meetingTitle: request.title,
+    connectToDesktopApp().then(() => {
+      sendToDesktop({
+        type: 'MEETING_DETECTED',
+        platform: request.platform,
+        meetingTitle: request.title,
+      });
     });
     sendResponse({ acknowledged: true });
     return true;
   }
 });
 
-// Auto-clean on tab close
 chrome.tabs.onRemoved.addListener((tabId) => {
   if (tabId === activeMeetingTabId) {
     activeMeetingTabId = null;
@@ -230,5 +287,5 @@ chrome.tabs.onRemoved.addListener((tabId) => {
   }
 });
 
-// Initial attempt to connect to desktop app
+// Initial connect
 connectToDesktopApp();

@@ -43,21 +43,29 @@ let avatarPopoutWindow = null;
 // Persistent config path in Electron userData directory
 const configPath = path.join(electron_1.app.getPath('userData'), 'config.json');
 function loadConfig() {
+    const defaults = {
+        serverUrl: 'http://localhost/mattikiviharju',
+        deviceToken: '',
+        audioRecordingEnabled: false,
+        loopbackPort: 41793,
+        monitorLocalAudio: true,
+        speechMode: 'quick',
+        autoSpeakDelayMs: 2000,
+        listenSource: 'system_audio',
+        ttsVoice: 'onyx',
+        ttsSpeed: 1.0,
+        alwaysOnTop: false,
+    };
     try {
         if (fs.existsSync(configPath)) {
             const data = fs.readFileSync(configPath, 'utf-8');
-            return JSON.parse(data);
+            return { ...defaults, ...JSON.parse(data) };
         }
     }
     catch (err) {
         console.error('Failed to load config:', err);
     }
-    return {
-        serverUrl: 'http://localhost/mattikiviharju',
-        deviceToken: '',
-        audioRecordingEnabled: false,
-        loopbackPort: 41793,
-    };
+    return defaults;
 }
 function saveConfig(cfg) {
     try {
@@ -70,22 +78,60 @@ function saveConfig(cfg) {
 let appConfig = loadConfig();
 // Generate a random session token for the local loopback server to verify extension
 const localSessionToken = Math.random().toString(36).substring(2) + Date.now().toString(36);
-let connectedExtensionSocket = null;
+const connectedExtensionSockets = new Set();
 let isAvatarSpeaking = false;
+function broadcastToExtensions(payload) {
+    const serialized = JSON.stringify(payload);
+    for (const sock of connectedExtensionSockets) {
+        if (sock.readyState === ws_1.WebSocket.OPEN) {
+            try {
+                sock.send(serialized);
+            }
+            catch (err) {
+                console.warn('Failed to send WS message to extension:', err);
+            }
+        }
+    }
+}
+// Configure WASAPI Loopback Display Media Handler for silent background system audio capture
+function setupSystemAudioCaptureHandler() {
+    electron_1.session.defaultSession.setDisplayMediaRequestHandler(async (_request, callback) => {
+        try {
+            const sources = await electron_1.desktopCapturer.getSources({ types: ['screen'] });
+            if (sources && sources.length > 0) {
+                callback({ video: sources[0], audio: 'loopback' });
+            }
+            else {
+                callback({});
+            }
+        }
+        catch (err) {
+            console.error('setDisplayMediaRequestHandler error:', err);
+            callback({});
+        }
+    }, { useSystemPicker: false });
+    // Auto-grant microphone / media permissions for the local Electron renderer
+    electron_1.session.defaultSession.setPermissionRequestHandler((_webContents, permission, callback) => {
+        const allowed = ['media', 'audioCapture', 'display-capture', 'notifications'];
+        callback(allowed.includes(permission));
+    });
+}
 // Initialize Windows
 function createMainWindow() {
     mainWindow = new electron_1.BrowserWindow({
-        width: 1360,
-        height: 900,
+        width: 1400,
+        height: 920,
         minWidth: 1080,
         minHeight: 700,
         title: 'i4ware Job Seekers Autopilot AI - Haastatteluavustaja',
         backgroundColor: '#0f172a',
+        alwaysOnTop: !!appConfig.alwaysOnTop,
         webPreferences: {
             preload: path.join(__dirname, 'preload.js'),
             nodeIntegration: false,
             contextIsolation: true,
             sandbox: false,
+            backgroundThrottling: false, // Critical: keep background listening & VAD active when minimized/unfocused
         },
         autoHideMenuBar: true,
     });
@@ -109,18 +155,25 @@ function createAvatarPopoutWindow() {
         return;
     }
     avatarPopoutWindow = new electron_1.BrowserWindow({
-        width: 640,
-        height: 480,
-        title: 'LiveAvatar - Jaettava esikatselu (Ei sisällä yksityisiä ohjeita)',
+        width: 800,
+        height: 450,
+        title: 'LiveAvatar - Jaettava esikatselu (OBS Virtual Camera / Teams)',
         backgroundColor: '#0a0f1d',
         webPreferences: {
             preload: path.join(__dirname, 'preload.js'),
             nodeIntegration: false,
             contextIsolation: true,
+            backgroundThrottling: false, // Keep avatar animating even behind Teams/Meet
         },
         autoHideMenuBar: true,
     });
     avatarPopoutWindow.loadFile(path.join(__dirname, '../src/avatar-popout.html'));
+    avatarPopoutWindow.webContents.on('did-finish-load', () => {
+        if (appConfig.avatarImageDataUrl) {
+            avatarPopoutWindow?.webContents.send('avatar-image-update', appConfig.avatarImageDataUrl);
+        }
+        avatarPopoutWindow?.webContents.send('avatar-speaking-state', isAvatarSpeaking);
+    });
     avatarPopoutWindow.on('closed', () => {
         avatarPopoutWindow = null;
         if (mainWindow) {
@@ -131,10 +184,27 @@ function createAvatarPopoutWindow() {
         mainWindow.webContents.send('avatar-popout-status', true);
     }
 }
+// Register Global Shortcuts so user never has to switch out of Teams/Meet to speak/stop/listen
+function registerGlobalHotkeys() {
+    try {
+        electron_1.globalShortcut.register('CommandOrControl+Shift+Space', () => {
+            mainWindow?.webContents.send('global-hotkey', 'speak');
+        });
+        electron_1.globalShortcut.register('CommandOrControl+Shift+X', () => {
+            mainWindow?.webContents.send('global-hotkey', 'stop');
+        });
+        electron_1.globalShortcut.register('CommandOrControl+Shift+L', () => {
+            mainWindow?.webContents.send('global-hotkey', 'toggle-listen');
+        });
+        console.log('Registered global hotkeys: Ctrl+Shift+Space (Speak), Ctrl+Shift+X (Stop), Ctrl+Shift+L (Listen)');
+    }
+    catch (err) {
+        console.warn('Failed to register global hotkeys:', err);
+    }
+}
 // Start Secure Loopback Server (Bound ONLY to 127.0.0.1)
 function startLoopbackServer(port) {
     const server = http.createServer((req, res) => {
-        // CORS restricted strictly to loopback and extensions
         const origin = req.headers.origin || '';
         if (origin.startsWith('chrome-extension://') ||
             origin.startsWith('edge-extension://') ||
@@ -150,7 +220,6 @@ function startLoopbackServer(port) {
             res.end();
             return;
         }
-        // Health and pairing handshake for browser extension
         if (req.url === '/api/handshake') {
             res.writeHead(200, { 'Content-Type': 'application/json' });
             res.end(JSON.stringify({
@@ -165,9 +234,9 @@ function startLoopbackServer(port) {
         res.writeHead(404);
         res.end();
     });
-    const wss = new ws_1.WebSocketServer({ server });
+    // Increase maxPayload to 16MB to allow base64 audio chunks and TTS MP3 streaming
+    const wss = new ws_1.WebSocketServer({ server, maxPayload: 16 * 1024 * 1024 });
     wss.on('connection', (ws, req) => {
-        // Origin check
         const origin = req.headers.origin || '';
         const isExtension = !origin ||
             origin.startsWith('chrome-extension://') ||
@@ -180,18 +249,22 @@ function startLoopbackServer(port) {
             ws.close(1008, 'Untrusted origin');
             return;
         }
-        connectedExtensionSocket = ws;
-        console.log('Browser extension connected via local loopback WebSocket.');
+        connectedExtensionSockets.add(ws);
+        console.log(`Browser extension connected (${connectedExtensionSockets.size} active).`);
+        // Immediately sync avatar portrait and speaking state to newly connected extension
+        if (appConfig.avatarImageDataUrl) {
+            ws.send(JSON.stringify({ type: 'AVATAR_IMAGE', dataUrl: appConfig.avatarImageDataUrl }));
+        }
+        ws.send(JSON.stringify({ type: 'AVATAR_SPEAKING_STATE', speaking: isAvatarSpeaking }));
         if (mainWindow) {
             mainWindow.webContents.send('extension-connection-changed', true);
         }
         ws.on('message', (data) => {
             try {
                 const msg = JSON.parse(data.toString());
-                // Shield: When avatar is speaking, drop or ignore loopback audio from microphone/speaker
-                // so the avatar's own speech does NOT get transcribed as a new interviewer question!
-                if (isAvatarSpeaking && msg.type === 'TRANSCRIPT') {
-                    console.log('[Loopback Shield] Dropped transcript during avatar speech to prevent echo loop.');
+                // Shield: When avatar is speaking, drop loopback transcripts/audio chunks
+                if (isAvatarSpeaking && (msg.type === 'TRANSCRIPT' || msg.type === 'AUDIO_CHUNK')) {
+                    console.log('[Loopback Shield] Dropped audio/transcript during avatar speech.');
                     return;
                 }
                 if (mainWindow) {
@@ -203,10 +276,8 @@ function startLoopbackServer(port) {
             }
         });
         ws.on('close', () => {
-            if (connectedExtensionSocket === ws) {
-                connectedExtensionSocket = null;
-            }
-            if (mainWindow) {
+            connectedExtensionSockets.delete(ws);
+            if (connectedExtensionSockets.size === 0 && mainWindow) {
                 mainWindow.webContents.send('extension-connection-changed', false);
             }
         });
@@ -218,6 +289,35 @@ function startLoopbackServer(port) {
         console.error('Loopback server error:', err);
     });
 }
+// Helper for authenticated WordPress REST POST calls
+async function wpRestPost(endpointPath, payload) {
+    if (!appConfig.deviceToken) {
+        return { success: false, message: 'Laite ei ole paritettu WordPressiin.' };
+    }
+    try {
+        const cleanUrl = (appConfig.serverUrl || 'http://localhost/mattikiviharju').replace(/\/+$/, '');
+        const endpoint = `${cleanUrl}/wp-json/ai-cv-tailor/v1${endpointPath}`;
+        const res = await fetch(endpoint, {
+            method: 'POST',
+            headers: {
+                'Content-Type': 'application/json',
+                Authorization: `Bearer ${appConfig.deviceToken}`,
+                'X-Device-Token': appConfig.deviceToken,
+            },
+            body: JSON.stringify(payload),
+        });
+        const text = await res.text();
+        try {
+            return JSON.parse(text);
+        }
+        catch {
+            return { success: false, message: `Virheellinen vastaus palvelimelta (HTTP ${res.status}): ${text.slice(0, 180)}` };
+        }
+    }
+    catch (err) {
+        return { success: false, message: 'Yhteysvirhe WordPressiin: ' + (err.message || String(err)) };
+    }
+}
 // Setup IPC Handlers
 function setupIpcHandlers() {
     electron_1.ipcMain.handle('get-config', () => appConfig);
@@ -225,6 +325,41 @@ function setupIpcHandlers() {
         appConfig = { ...appConfig, ...cfg };
         saveConfig(appConfig);
         return appConfig;
+    });
+    electron_1.ipcMain.handle('set-always-on-top', (_event, enabled) => {
+        appConfig.alwaysOnTop = !!enabled;
+        saveConfig(appConfig);
+        mainWindow?.setAlwaysOnTop(!!enabled);
+        return appConfig.alwaysOnTop;
+    });
+    // Select custom avatar portrait photo
+    electron_1.ipcMain.handle('select-avatar-image', async () => {
+        if (!mainWindow)
+            return { success: false };
+        const result = await electron_1.dialog.showOpenDialog(mainWindow, {
+            title: 'Valitse LiveAvatar-profiilikuva',
+            filters: [{ name: 'Kuvat', extensions: ['png', 'jpg', 'jpeg', 'webp'] }],
+            properties: ['openFile'],
+        });
+        if (result.canceled || !result.filePaths.length) {
+            return { success: false };
+        }
+        try {
+            const filePath = result.filePaths[0];
+            const ext = path.extname(filePath).toLowerCase().replace('.', '');
+            const mime = ext === 'jpg' ? 'image/jpeg' : `image/${ext}`;
+            const base64 = fs.readFileSync(filePath).toString('base64');
+            const dataUrl = `data:${mime};base64,${base64}`;
+            appConfig.avatarImageDataUrl = dataUrl;
+            saveConfig(appConfig);
+            avatarPopoutWindow?.webContents.send('avatar-image-update', dataUrl);
+            broadcastToExtensions({ type: 'AVATAR_IMAGE', dataUrl });
+            return { success: true, dataUrl };
+        }
+        catch (err) {
+            console.error('Failed to read avatar image:', err);
+            return { success: false };
+        }
     });
     // Pairing with WordPress REST API
     electron_1.ipcMain.handle('pair-wordpress', async (_event, serverUrl, pairingCode) => {
@@ -264,7 +399,8 @@ function setupIpcHandlers() {
             return { success: false, message: 'Laite ei ole paritettu WordPressiin.' };
         }
         try {
-            const endpoint = `${appConfig.serverUrl}/wp-json/ai-cv-tailor/v1/interview/preparation`;
+            const cleanUrl = (appConfig.serverUrl || 'http://localhost/mattikiviharju').replace(/\/+$/, '');
+            const endpoint = `${cleanUrl}/wp-json/ai-cv-tailor/v1/interview/preparation`;
             const res = await fetch(endpoint, {
                 headers: {
                     Authorization: `Bearer ${appConfig.deviceToken}`,
@@ -277,97 +413,73 @@ function setupIpcHandlers() {
             return { success: false, message: err.message || String(err) };
         }
     });
-    // Save Interview Preparation to WordPress
     electron_1.ipcMain.handle('save-preparation', async (_event, prep) => {
-        if (!appConfig.deviceToken) {
-            return { success: false, message: 'Laite ei ole paritettu.' };
-        }
-        try {
-            const endpoint = `${appConfig.serverUrl}/wp-json/ai-cv-tailor/v1/interview/preparation`;
-            const res = await fetch(endpoint, {
-                method: 'POST',
-                headers: {
-                    'Content-Type': 'application/json',
-                    Authorization: `Bearer ${appConfig.deviceToken}`,
-                    'X-Device-Token': appConfig.deviceToken,
-                },
-                body: JSON.stringify(prep),
-            });
-            return await res.json();
-        }
-        catch (err) {
-            return { success: false, message: err.message || String(err) };
-        }
+        return wpRestPost('/interview/preparation', prep);
     });
-    // Request AI Answer Suggestion
     electron_1.ipcMain.handle('suggest-answer', async (_event, question, mode, history) => {
-        if (!appConfig.deviceToken) {
-            return { success: false, message: 'Laite ei ole paritettu.' };
-        }
-        try {
-            const endpoint = `${appConfig.serverUrl}/wp-json/ai-cv-tailor/v1/interview/suggest-answer`;
-            const res = await fetch(endpoint, {
-                method: 'POST',
-                headers: {
-                    'Content-Type': 'application/json',
-                    Authorization: `Bearer ${appConfig.deviceToken}`,
-                    'X-Device-Token': appConfig.deviceToken,
-                },
-                body: JSON.stringify({ question, mode, history }),
-            });
-            return await res.json();
-        }
-        catch (err) {
-            return { success: false, message: err.message || String(err) };
-        }
+        return wpRestPost('/interview/suggest-answer', { question, mode, history });
     });
-    // Save Transcript (Explicit opt-in only)
+    // Real Whisper transcription endpoint for background system/tab/mic audio
+    electron_1.ipcMain.handle('transcribe-audio', async (_event, audioBase64, mimeType, language) => {
+        return wpRestPost('/interview/transcribe', {
+            audio_base64: audioBase64,
+            mime_type: mimeType,
+            language: language || 'fi',
+        });
+    });
+    // Real OpenAI TTS speech synthesis endpoint
+    electron_1.ipcMain.handle('synthesize-speech', async (_event, text, voice, speed, language) => {
+        return wpRestPost('/interview/tts', {
+            text,
+            voice: voice || appConfig.ttsVoice || 'onyx',
+            speed: speed || appConfig.ttsSpeed || 1.0,
+            language: language || 'fi',
+        });
+    });
     electron_1.ipcMain.handle('save-transcript', async (_event, transcripts, explicitConsent) => {
-        if (!appConfig.deviceToken) {
-            return { success: false, message: 'Laite ei ole paritettu.' };
-        }
-        try {
-            const endpoint = `${appConfig.serverUrl}/wp-json/ai-cv-tailor/v1/interview/save-transcript`;
-            const res = await fetch(endpoint, {
-                method: 'POST',
-                headers: {
-                    'Content-Type': 'application/json',
-                    Authorization: `Bearer ${appConfig.deviceToken}`,
-                    'X-Device-Token': appConfig.deviceToken,
-                },
-                body: JSON.stringify({
-                    transcripts,
-                    explicit_consent: explicitConsent,
-                }),
-            });
-            return await res.json();
-        }
-        catch (err) {
-            return { success: false, message: err.message || String(err) };
-        }
+        return wpRestPost('/interview/save-transcript', {
+            transcripts,
+            explicit_consent: explicitConsent,
+        });
     });
-    // Relay speech state to prevent loopback echo
+    // Arbitrary relay to browser extension (AI_SUGGESTION, AVATAR_AUDIO_PLAY, AVATAR_AUDIO_STOP, etc.)
+    electron_1.ipcMain.on('send-to-extension', (_event, payload) => {
+        broadcastToExtensions(payload);
+    });
+    // Relay speech state to prevent loopback echo and animate extension/popout avatar
     electron_1.ipcMain.on('set-avatar-speaking', (_event, speaking) => {
         isAvatarSpeaking = speaking;
-        // Also notify extension if connected
-        if (connectedExtensionSocket && connectedExtensionSocket.readyState === ws_1.WebSocket.OPEN) {
-            connectedExtensionSocket.send(JSON.stringify({
-                type: 'AVATAR_SPEAKING_STATE',
-                speaking: isAvatarSpeaking,
-            }));
-        }
-        // Also forward to popout window if open
+        broadcastToExtensions({
+            type: 'AVATAR_SPEAKING_STATE',
+            speaking: isAvatarSpeaking,
+        });
         if (avatarPopoutWindow) {
             avatarPopoutWindow.webContents.send('avatar-speaking-state', speaking);
         }
     });
-    // Sync avatar animation data to popout window
+    // Sync avatar animation data to popout window AND connected extension
+    let lastExtensionVisemeTime = 0;
     electron_1.ipcMain.on('avatar-viseme-update', (_event, visemeData) => {
         if (avatarPopoutWindow) {
             avatarPopoutWindow.webContents.send('avatar-viseme-update', visemeData);
         }
+        // Throttle extension WS viseme updates to ~20fps when speaking
+        const now = Date.now();
+        if (connectedExtensionSockets.size > 0 && now - lastExtensionVisemeTime >= 50) {
+            lastExtensionVisemeTime = now;
+            broadcastToExtensions({
+                type: 'AVATAR_VISEME',
+                mouthOpen: visemeData?.mouthOpen || 0,
+                speaking: isAvatarSpeaking,
+            });
+        }
     });
-    // Toggle popout avatar window
+    electron_1.ipcMain.on('avatar-image-update', (_event, dataUrl) => {
+        appConfig.avatarImageDataUrl = dataUrl;
+        saveConfig(appConfig);
+        avatarPopoutWindow?.webContents.send('avatar-image-update', dataUrl);
+        broadcastToExtensions({ type: 'AVATAR_IMAGE', dataUrl });
+    });
     electron_1.ipcMain.on('toggle-avatar-popout', () => {
         if (avatarPopoutWindow) {
             avatarPopoutWindow.close();
@@ -376,10 +488,7 @@ function setupIpcHandlers() {
             createAvatarPopoutWindow();
         }
     });
-    // Window controls
-    electron_1.ipcMain.on('minimize-window', () => {
-        mainWindow?.minimize();
-    });
+    electron_1.ipcMain.on('minimize-window', () => mainWindow?.minimize());
     electron_1.ipcMain.on('maximize-window', () => {
         if (mainWindow?.isMaximized()) {
             mainWindow.unmaximize();
@@ -388,15 +497,15 @@ function setupIpcHandlers() {
             mainWindow?.maximize();
         }
     });
-    electron_1.ipcMain.on('close-window', () => {
-        mainWindow?.close();
-    });
+    electron_1.ipcMain.on('close-window', () => mainWindow?.close());
 }
 // App lifecycle
 electron_1.app.whenReady().then(() => {
+    setupSystemAudioCaptureHandler();
     setupIpcHandlers();
     startLoopbackServer(appConfig.loopbackPort || 41793);
     createMainWindow();
+    registerGlobalHotkeys();
     electron_1.app.on('activate', () => {
         if (electron_1.BrowserWindow.getAllWindows().length === 0) {
             createMainWindow();
@@ -408,6 +517,9 @@ electron_1.app.whenReady().then(() => {
             electron_1.app.quit();
         }, 2500);
     }
+});
+electron_1.app.on('will-quit', () => {
+    electron_1.globalShortcut.unregisterAll();
 });
 electron_1.app.on('window-all-closed', () => {
     if (process.platform !== 'darwin') {
