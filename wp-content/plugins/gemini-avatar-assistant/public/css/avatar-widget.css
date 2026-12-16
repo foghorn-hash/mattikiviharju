@@ -451,6 +451,78 @@
 }
 
 /* ==========================================================================
+   FISH AUDIO VOICE ACTOR PICKER & TAILORED JOB CV BANNER
+   ========================================================================== */
+.gemini-voice-bar {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 8px;
+	padding-top: 6px;
+	border-top: 1px solid rgba(148, 163, 184, 0.12);
+	width: 100%;
+}
+
+.gemini-voice-label {
+	display: inline-flex;
+	align-items: center;
+	gap: 5px;
+	font-size: 11px;
+	font-weight: 600;
+	color: var(--gemini-text-muted);
+	white-space: nowrap;
+	margin: 0;
+}
+
+.gemini-voice-select {
+	flex: 1;
+	min-width: 0;
+	background: rgba(15, 23, 42, 0.9);
+	color: #f8fafc;
+	border: 1px solid rgba(56, 189, 248, 0.3);
+	border-radius: 8px;
+	padding: 4px 8px;
+	font-size: 11.5px;
+	font-weight: 500;
+	outline: none;
+	cursor: pointer;
+	transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.gemini-voice-select:hover,
+.gemini-voice-select:focus {
+	border-color: var(--gemini-accent);
+	box-shadow: 0 0 0 2px rgba(56, 189, 248, 0.2);
+}
+
+.gemini-voice-select option {
+	background: #0f172a;
+	color: #f8fafc;
+}
+
+.gemini-tailored-banner {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	padding: 7px 14px;
+	background: linear-gradient(90deg, rgba(16, 185, 129, 0.18), rgba(56, 189, 248, 0.14));
+	border-bottom: 1px solid rgba(16, 185, 129, 0.35);
+	font-size: 11.5px;
+	font-weight: 600;
+	color: #6ee7b7;
+	line-height: 1.35;
+}
+
+.gemini-tailored-dot {
+	width: 8px;
+	height: 8px;
+	border-radius: 50%;
+	background: #10b981;
+	box-shadow: 0 0 8px #10b981;
+	flex-shrink: 0;
+}
+
+/* ==========================================================================
    INTERACTIVE AVATAR STAGE
    ========================================================================== */
 .gemini-avatar-stage {

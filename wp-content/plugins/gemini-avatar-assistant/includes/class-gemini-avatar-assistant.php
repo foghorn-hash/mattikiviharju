@@ -25,6 +25,9 @@ class Gemini_Avatar_Assistant {
 	}
 
 	private function init_hooks() {
+		// Register Polylang translatable strings (FI, EN, SV)
+		add_action( 'init', array( 'Gemini_Avatar_Settings', 'register_polylang_strings' ), 20 );
+
 		// REST API endpoints
 		add_action( 'rest_api_init', array( 'Gemini_Avatar_API_Endpoint', 'register_routes' ) );
 
@@ -43,7 +46,7 @@ class Gemini_Avatar_Assistant {
 	/**
 	 * Invalidate/refresh index when a published post is updated
 	 *
-	 * @param int $post_id
+	 * @param int     $post_id
 	 * @param WP_Post $post
 	 */
 	public function on_save_post( $post_id, $post ) {
@@ -51,6 +54,12 @@ class Gemini_Avatar_Assistant {
 			return;
 		}
 		if ( ! is_object( $post ) || 'publish' !== $post->post_status ) {
+			return;
+		}
+
+		// Invalidate tailored job bot cache if an ai_cv_application is edited
+		if ( 'ai_cv_application' === $post->post_type ) {
+			Gemini_Avatar_Job_Tailor::clear_application_cache( $post_id );
 			return;
 		}
 
@@ -70,7 +79,6 @@ class Gemini_Avatar_Assistant {
 			update_option( Gemini_Avatar_Settings::OPTION_KEY, $defaults );
 		}
 
-		// Build initial knowledge index
 		Gemini_Avatar_Knowledge_Base::build_index();
 	}
 

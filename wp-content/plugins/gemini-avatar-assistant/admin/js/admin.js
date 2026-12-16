@@ -93,12 +93,15 @@
 
 					if (res.success && res.data) {
 						var msg = '<strong>✓ ' + res.data.message + '</strong><br/>';
-						msg += '• Tekstimallin vasteaika: ' + res.data.text_time + '<br/>';
+						msg += '• Gemini tekstimallin vasteaika: ' + res.data.text_time + '<br/>';
 						msg += '• Esimerkkivastaus: "' + res.data.text_sample + '"<br/>';
 						if (res.data.tts_ok) {
-							msg += '• Gemini TTS -puhesynteesi: Toimii loistavasti (viive: ' + res.data.tts_time + ', palautti WAV-audion)';
+							msg += '• Fish Audio TTS: Toimii loistavasti! (Näyttelijä: <strong>' + (res.data.tts_actor || 'Oletus') + '</strong>, malli: <code>' + (res.data.tts_model || 's3-pro') + '</code>, viive: ' + res.data.tts_time + ')';
+							if (res.data.audio_base64) {
+								msg += '<br/><audio controls style="margin-top:8px; height:32px;" src="data:' + (res.data.mime_type || 'audio/mpeg') + ';base64,' + res.data.audio_base64 + '"></audio>';
+							}
 						} else {
-							msg += '• Gemini TTS: ' + (res.data.tts_error || 'Ei audiota');
+							msg += '• Fish Audio TTS: <span style="color:#d63638;">' + (res.data.tts_error || 'Ei audiota') + '</span>';
 						}
 						$result.addClass('success').html(msg).show();
 					} else {

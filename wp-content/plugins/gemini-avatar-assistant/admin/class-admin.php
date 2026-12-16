@@ -31,9 +31,10 @@ class Gemini_Avatar_Admin {
 	}
 
 	public function add_menu_page() {
+		$label = Gemini_Avatar_Settings::t( 'Gemini AI-avustaja' );
 		add_options_page(
-			pll__( 'Gemini AI-avustaja', 'gemini-avatar-assistant' ),
-			pll__( 'Gemini AI-avustaja', 'gemini-avatar-assistant' ),
+			$label,
+			$label,
 			'manage_options',
 			'gemini-avatar-assistant',
 			array( $this, 'render_settings_page' )
@@ -56,12 +57,30 @@ class Gemini_Avatar_Admin {
 		if ( isset( $input['text_model'] ) ) {
 			$output['text_model'] = sanitize_text_field( $input['text_model'] );
 		}
-		if ( isset( $input['tts_model'] ) ) {
-			$output['tts_model'] = sanitize_text_field( $input['tts_model'] );
+
+		// Fish Audio TTS settings
+		if ( isset( $input['fish_audio_api_key'] ) ) {
+			$output['fish_audio_api_key'] = sanitize_text_field( trim( $input['fish_audio_api_key'] ) );
 		}
-		if ( isset( $input['tts_voice'] ) ) {
-			$output['tts_voice'] = sanitize_text_field( $input['tts_voice'] );
+		if ( isset( $input['fish_audio_model'] ) ) {
+			$output['fish_audio_model'] = sanitize_text_field( $input['fish_audio_model'] );
 		}
+		if ( isset( $input['fish_audio_default_voice'] ) ) {
+			$slot = sanitize_key( $input['fish_audio_default_voice'] );
+			$output['fish_audio_default_voice'] = in_array( $slot, array( 'voice_1', 'voice_2', 'voice_3' ), true ) ? $slot : 'voice_1';
+		}
+
+		for ( $i = 1; $i <= 3; $i++ ) {
+			$name_key = 'fish_voice_' . $i . '_name';
+			$id_key   = 'fish_voice_' . $i . '_id';
+			if ( isset( $input[ $name_key ] ) ) {
+				$output[ $name_key ] = sanitize_text_field( trim( $input[ $name_key ] ) );
+			}
+			if ( isset( $input[ $id_key ] ) ) {
+				$output[ $id_key ] = sanitize_text_field( trim( $input[ $id_key ] ) );
+			}
+		}
+
 		if ( isset( $input['assistant_name'] ) ) {
 			$output['assistant_name'] = sanitize_text_field( $input['assistant_name'] );
 		}
@@ -104,19 +123,20 @@ class Gemini_Avatar_Admin {
 			$output['temperature'] = max( 0.0, min( 1.0, (float) $input['temperature'] ) );
 		}
 		if ( isset( $input['rate_limit_per_minute'] ) ) {
-			$output['rate_limit_per_minute'] = max( 1, min( 30, absint( $input['rate_limit_per_minute'] ) ) );
+			$output['rate_limit_per_minute'] = max( 1, min( 60, absint( $input['rate_limit_per_minute'] ) ) );
 		}
 		if ( isset( $input['rate_limit_per_hour'] ) ) {
-			$output['rate_limit_per_hour'] = max( 5, min( 200, absint( $input['rate_limit_per_hour'] ) ) );
+			$output['rate_limit_per_hour'] = max( 5, min( 500, absint( $input['rate_limit_per_hour'] ) ) );
 		}
 		if ( isset( $input['max_input_chars'] ) ) {
-			$output['max_input_chars'] = max( 50, min( 1000, absint( $input['max_input_chars'] ) ) );
+			$output['max_input_chars'] = max( 50, min( 1200, absint( $input['max_input_chars'] ) ) );
 		}
 
 		// Toggles
-		$output['enable_widget']      = ! empty( $input['enable_widget'] ) ? 1 : 0;
-		$output['enable_speech']      = ! empty( $input['enable_speech'] ) ? 1 : 0;
-		$output['enable_voice_input'] = ! empty( $input['enable_voice_input'] ) ? 1 : 0;
+		$output['enable_widget']          = ! empty( $input['enable_widget'] ) ? 1 : 0;
+		$output['enable_speech']          = ! empty( $input['enable_speech'] ) ? 1 : 0;
+		$output['enable_voice_input']     = ! empty( $input['enable_voice_input'] ) ? 1 : 0;
+		$output['enable_tailored_cv_bot'] = ! empty( $input['enable_tailored_cv_bot'] ) ? 1 : 0;
 
 		// Privacy
 		if ( isset( $input['privacy_notice'] ) ) {
@@ -168,7 +188,7 @@ class Gemini_Avatar_Admin {
 	public function ajax_rebuild_index() {
 		check_ajax_referer( 'gemini_avatar_admin_nonce', 'nonce' );
 		if ( ! current_user_can( 'manage_options' ) ) {
-			wp_send_json_error( array( 'message' => pll__( 'Ei oikeuksia.', 'gemini-avatar-assistant' ) ) );
+			wp_send_json_error( array( 'message' => Gemini_Avatar_Settings::t( 'Ei oikeuksia.' ) ) );
 		}
 
 		$chunks = Gemini_Avatar_Knowledge_Base::build_index();
@@ -181,42 +201,52 @@ class Gemini_Avatar_Admin {
 	}
 
 	/**
-	 * AJAX Test API
+	 * AJAX Test Gemini Text + Fish Audio TTS
 	 */
 	public function ajax_test_api() {
 		check_ajax_referer( 'gemini_avatar_admin_nonce', 'nonce' );
 		if ( ! current_user_can( 'manage_options' ) ) {
-			wp_send_json_error( array( 'message' => pll__( 'Ei oikeuksia.', 'gemini-avatar-assistant' ) ) );
+			wp_send_json_error( array( 'message' => Gemini_Avatar_Settings::t( 'Ei oikeuksia.' ) ) );
 		}
 
+		$voice_slot = isset( $_POST['voice_slot'] ) ? sanitize_key( wp_unslash( $_POST['voice_slot'] ) ) : '';
+
 		$start = microtime( true );
-		$ans = Gemini_Avatar_Gemini_Client::generate_answer(
+		$ans   = Gemini_Avatar_Gemini_Client::generate_answer(
 			'Kuka on Matti Kiviharju?',
 			array(),
-			'Matti Kiviharju on suomalainen ohjelmistoarkkitehti, Full Stack -kehittäjä ja i4ware Softwaren perustaja.'
+			'Matti Kiviharju on suomalainen ohjelmistoarkkitehti, Full Stack -kehittäjä ja i4ware Softwaren perustaja.',
+			'fi'
 		);
 		$time_text = round( microtime( true ) - $start, 2 );
 
 		if ( empty( $ans['success'] ) ) {
 			wp_send_json_error( array(
-				'message' => 'Tekstimallin testikutsu epäonnistui: ' . ( $ans['error'] ?? 'Tuntematon virhe' ),
+				'message' => 'Gemini-tekstimallin testikutsu epäonnistui: ' . ( $ans['error'] ?? 'Tuntematon virhe' ),
 			) );
 		}
 
-		// Test TTS
+		// Test Fish Audio TTS
 		$start_tts = microtime( true );
-		$tts = Gemini_Avatar_Gemini_Client::generate_tts( 'Hei, puhesynteesi toimii loistavasti!' );
-		$time_tts = round( microtime( true ) - $start_tts, 2 );
-
-		$tts_ok = ! empty( $tts['success'] );
+		$tts       = Gemini_Avatar_Fish_Audio_Client::generate_tts(
+			'Hei! Fish Audio -puhesynteesi toimii loistavasti.',
+			$voice_slot,
+			'fi'
+		);
+		$time_tts  = round( microtime( true ) - $start_tts, 2 );
+		$tts_ok    = ! empty( $tts['success'] );
 
 		wp_send_json_success( array(
-			'message'   => 'Gemini API toimii onnistuneesti!',
-			'text_time' => $time_text . ' s',
-			'text_sample' => $ans['text'],
-			'tts_ok'    => $tts_ok,
-			'tts_time'  => $tts_ok ? ( $time_tts . ' s' ) : null,
-			'tts_error' => $tts_ok ? null : ( $tts['error'] ?? 'TTS epäonnistui' ),
+			'message'      => 'Gemini API toimii onnistuneesti!',
+			'text_time'    => $time_text . ' s',
+			'text_sample'  => $ans['text'],
+			'tts_ok'       => $tts_ok,
+			'tts_time'     => $tts_ok ? ( $time_tts . ' s' ) : null,
+			'tts_actor'    => $tts_ok ? ( $tts['actor_name'] ?? '' ) : null,
+			'tts_model'    => $tts_ok ? ( $tts['model'] ?? '' ) : null,
+			'audio_base64' => $tts_ok ? ( $tts['audio_base64'] ?? null ) : null,
+			'mime_type'    => $tts_ok ? ( $tts['mime_type'] ?? 'audio/mpeg' ) : null,
+			'tts_error'    => $tts_ok ? null : ( $tts['error'] ?? 'Fish Audio TTS epäonnistui' ),
 		) );
 	}
 }
